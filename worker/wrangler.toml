@@ -1,0 +1,26 @@
+name = "fshare"
+main = "src/index.ts"
+compatibility_date = "2025-02-24"
+compatibility_flags = ["nodejs_compat"]
+
+routes = [
+  { pattern = "share.lilbillbiscuit.com/*", zone_name = "lilbillbiscuit.com" }
+]
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "fshare-files"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fshare-db"
+database_id = "b54740f2-ae26-45be-b0b5-6158ada8d9c0"
+migrations_dir = "migrations"
+
+[[rules]]
+type = "Text"
+globs = ["**/*.txt"]
+fallthrough = true
+
+[triggers]
+crons = ["0 * * * *"]

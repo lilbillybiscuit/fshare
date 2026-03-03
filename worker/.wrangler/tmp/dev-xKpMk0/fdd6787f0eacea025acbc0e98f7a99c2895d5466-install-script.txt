@@ -1,0 +1,47 @@
+#!/bin/sh
+set -e
+
+BASE_URL="https://share.lilbillbiscuit.com"
+
+echo "Installing fshare..."
+
+# Detect OS
+OS="$(uname -s)"
+case "$OS" in
+  Linux*)  OS="linux" ;;
+  Darwin*) OS="macos" ;;
+  *)       echo "Error: Unsupported OS: $OS"; exit 1 ;;
+esac
+
+# Detect architecture
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64|amd64)  ARCH="amd64" ;;
+  arm64|aarch64)  ARCH="arm64" ;;
+  *)              echo "Error: Unsupported architecture: $ARCH"; exit 1 ;;
+esac
+
+BINARY="fshare-${OS}-${ARCH}"
+URL="${BASE_URL}/releases/${BINARY}"
+
+echo "Detected: ${OS}/${ARCH}"
+echo "Downloading ${BINARY}..."
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+curl -fsSL "$URL" -o "${TMPDIR}/fshare"
+chmod +x "${TMPDIR}/fshare"
+
+INSTALL_DIR="/usr/local/bin"
+if [ -w "$INSTALL_DIR" ]; then
+  mv "${TMPDIR}/fshare" "${INSTALL_DIR}/fshare"
+else
+  echo "Installing to ${INSTALL_DIR} (requires sudo)..."
+  sudo mv "${TMPDIR}/fshare" "${INSTALL_DIR}/fshare"
+fi
+
+echo ""
+echo "fshare installed successfully!"
+echo ""
+fshare --help
