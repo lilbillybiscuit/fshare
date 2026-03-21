@@ -7,18 +7,26 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
 const DEFAULT_SERVER: &str = "https://share.lilbillbiscuit.com";
+const DEFAULT_AUTH_SERVER: &str = "https://auth.lilbillbiscuit.com";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Config {
     pub server_url: String,
+    #[serde(default = "default_auth_url")]
+    pub auth_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
+}
+
+fn default_auth_url() -> String {
+    DEFAULT_AUTH_SERVER.to_string()
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             server_url: DEFAULT_SERVER.to_string(),
+            auth_url: DEFAULT_AUTH_SERVER.to_string(),
             auth_token: None,
         }
     }

@@ -5,12 +5,14 @@ import { handleDownload } from "./routes/download";
 import { handleLanding } from "./routes/landing";
 import { handleFolderCreate, handleFolderUpload, handleFolderComplete, handleFolderMpuCreate, handleFolderMpuUploadPart, handleFolderMpuComplete } from "./routes/folder";
 import { handleFolderServe } from "./routes/folder-serve";
-import { handleAuthRoutes } from "./routes/auth";
-import { requireAuth } from "./auth/middleware";
-import { cleanupExpiredFiles, cleanupExpiredAuth, cleanupAbandonedMultipartUploads } from "./cleanup";
+import { requireAuth } from "./auth";
+import { cleanupExpiredFiles, cleanupAbandonedMultipartUploads } from "./cleanup";
 import { homepageHtml } from "./homepage";
+import { uploadPageHtml } from "./pages/upload";
 import installScript from "./install-script.txt";
 import { encodeRFC5987, sanitizeFilename } from "./filename";
+
+const AUTH_LOGIN_URL = "https://auth.lilbillbiscuit.com/auth/login";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -24,69 +26,93 @@ export default {
         return Response.json({ status: "ok" });
       }
 
-      // Auth routes
+      // Redirect old auth routes to the centralized auth service
       if (path.startsWith("/auth/")) {
-        const authResponse = await handleAuthRoutes(request, env, url);
-        if (authResponse) return authResponse;
+        const authUrl = new URL(path, "https://auth.lilbillbiscuit.com");
+        authUrl.search = url.search;
+        return Response.redirect(authUrl.toString(), 302);
       }
+
+      // Upload page (browser, cookie auth)
+      if (method === "GET" && path === "/upload") {
+        const auth = await requireAuth(request, { allowCookie: true });
+        if (auth instanceof Response) {
+          const loginUrl = `${AUTH_LOGIN_URL}?next=${encodeURIComponent(url.origin + "/upload")}`;
+          return new Response(null, {
+            status: 302,
+            headers: { location: loginUrl },
+          });
+        }
+        return new Response(uploadPageHtml(auth.email), {
+          headers: {
+            "content-type": "text/html;charset=UTF-8",
+            "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+            "referrer-policy": "same-origin",
+          },
+        });
+      }
+
+      const cookieAuth = { allowCookie: true };
 
       // Simple upload (auth required)
       if (method === "POST" && path === "/upload") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleUpload(request, env, url);
       }
 
       // Multipart upload routes (auth required)
       if (method === "POST" && path === "/mpu/create") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleMpuCreate(request, env, url, auth.id);
       }
       if (method === "PUT" && path === "/mpu/upload") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleMpuUploadPart(request, env, url, auth.id);
       }
       if (method === "POST" && path === "/mpu/complete") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleMpuComplete(request, env, url, auth.id);
       }
       if (method === "POST" && path === "/mpu/abort") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleMpuAbort(request, env, auth.id);
       }
 
       // Folder API routes (auth required)
       if (method === "POST" && path === "/folder/create") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderCreate(request, env, url, auth.id);
       }
       if (method === "PUT" && path === "/folder/upload") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderUpload(request, env, url, auth.id);
       }
       if (method === "POST" && path === "/folder/complete") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderComplete(request, env, url, auth.id);
       }
       if (method === "POST" && path === "/folder/mpu/create") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderMpuCreate(request, env, url, auth.id);
       }
       if (method === "PUT" && path === "/folder/mpu/upload") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderMpuUploadPart(request, env, url, auth.id);
       }
       if (method === "POST" && path === "/folder/mpu/complete") {
-        const auth = await requireAuth(request, env);
+        const auth = await requireAuth(request, cookieAuth);
         if (auth instanceof Response) return auth;
         return handleFolderMpuComplete(request, env, url, auth.id);
       }
@@ -157,9 +183,6 @@ export default {
       Promise.all([
         cleanupExpiredFiles(env).then((count) => {
           console.log(`Cleanup: deleted ${count} expired files`);
-        }),
-        cleanupExpiredAuth(env).then((counts) => {
-          console.log(`Cleanup: deleted ${counts.sessions} expired sessions, ${counts.deviceCodes} expired device codes, ${counts.rateLimits} stale rate-limit rows`);
         }),
         cleanupAbandonedMultipartUploads(env).then((count) => {
           console.log(`Cleanup: aborted ${count} abandoned multipart uploads`);

@@ -21,25 +21,23 @@ struct PollResponse {
 }
 
 #[derive(Deserialize)]
-struct MeResponse {
-    email: String,
-    is_admin: bool,
+struct SessionResponse {
+    user: Option<UserInfo>,
 }
 
 #[derive(Deserialize)]
-struct InviteResponse {
-    code: String,
+struct UserInfo {
+    email: String,
 }
 
 const MAX_POLL_DURATION_SECS: u64 = 900; // 15 minutes
 
-pub async fn login(client: &Client, server: &str) -> Result<()> {
-    // Step 1: Request device code
+pub async fn login(client: &Client, auth_server: &str) -> Result<()> {
     let resp = client
-        .post(format!("{server}/auth/device/code"))
+        .post(format!("{auth_server}/api/device/code"))
         .send()
         .await
-        .context("Failed to connect to server")?;
+        .context("Failed to connect to auth server")?;
 
     if !resp.status().is_success() {
         let body = resp.text().await.unwrap_or_default();
@@ -57,7 +55,6 @@ pub async fn login(client: &Client, server: &str) -> Result<()> {
     eprintln!();
     eprintln!("  Waiting for authorization...");
 
-    // Step 2: Poll for authorization with timeout
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(MAX_POLL_DURATION_SECS);
 
     loop {
@@ -68,14 +65,14 @@ pub async fn login(client: &Client, server: &str) -> Result<()> {
         }
 
         let poll_resp = client
-            .post(format!("{server}/auth/device/poll"))
+            .post(format!("{auth_server}/api/device/poll"))
             .json(&serde_json::json!({ "device_code": device.device_code }))
             .send()
             .await;
 
         let poll_resp = match poll_resp {
             Ok(r) => r,
-            Err(_) => continue, // Retry on network error
+            Err(_) => continue,
         };
 
         let status = poll_resp.status();
@@ -89,14 +86,13 @@ pub async fn login(client: &Client, server: &str) -> Result<()> {
         }
 
         if !status.is_success() {
-            continue; // Retry on other errors
+            continue;
         }
 
         let poll: PollResponse = poll_resp.json().await?;
 
         if poll.status == "authorized" {
             if let Some(token) = poll.token {
-                // Save token to config
                 let mut config = config::load_config();
                 config.auth_token = Some(token);
                 config::save_config(&config)?;
@@ -104,18 +100,16 @@ pub async fn login(client: &Client, server: &str) -> Result<()> {
                 return Ok(());
             }
         }
-        // status == "pending" → keep polling
     }
 }
 
-pub async fn logout(server: &str) -> Result<()> {
+pub async fn logout(auth_server: &str) -> Result<()> {
     let mut config = config::load_config();
 
     if let Some(token) = &config.auth_token {
-        // Try to invalidate on server (best effort)
         let client = Client::new();
         let _ = client
-            .post(format!("{server}/auth/logout"))
+            .post(format!("{auth_server}/api/auth/sign-out"))
             .header("authorization", format!("Bearer {token}"))
             .send()
             .await;
@@ -127,18 +121,18 @@ pub async fn logout(server: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn whoami(client: &Client, server: &str, token: Option<&str>) -> Result<()> {
+pub async fn whoami(client: &Client, auth_server: &str, token: Option<&str>) -> Result<()> {
     let Some(token) = token else {
         eprintln!("  Not logged in. Run `fshare login` to authenticate.");
         return Ok(());
     };
 
     let resp = client
-        .get(format!("{server}/auth/me"))
+        .get(format!("{auth_server}/api/auth/get-session"))
         .header("authorization", format!("Bearer {token}"))
         .send()
         .await
-        .context("Failed to connect to server")?;
+        .context("Failed to connect to auth server")?;
 
     if resp.status().as_u16() == 401 {
         eprintln!("  Session expired or invalid. Run `fshare login` to re-authenticate.");
@@ -150,40 +144,19 @@ pub async fn whoami(client: &Client, server: &str, token: Option<&str>) -> Resul
         bail!("Failed to get user info: {body}");
     }
 
-    let me: MeResponse = resp.json().await?;
-    eprintln!("  Email: {}", me.email);
-    if me.is_admin {
-        eprintln!("  Role:  admin");
+    let session: SessionResponse = resp.json().await?;
+    if let Some(user) = session.user {
+        eprintln!("  Email: {}", user.email);
+    } else {
+        eprintln!("  Session expired or invalid. Run `fshare login` to re-authenticate.");
     }
     Ok(())
 }
 
-pub async fn invite(client: &Client, server: &str, token: Option<&str>) -> Result<()> {
-    let Some(token) = token else {
+pub async fn invite(_client: &Client, _auth_server: &str, token: Option<&str>) -> Result<()> {
+    let Some(_token) = token else {
         bail!("Not logged in. Run `fshare login` first.");
     };
 
-    let resp = client
-        .post(format!("{server}/auth/invite"))
-        .header("authorization", format!("Bearer {token}"))
-        .send()
-        .await
-        .context("Failed to connect to server")?;
-
-    if resp.status().as_u16() == 401 {
-        bail!("Session expired or invalid. Run `fshare login` to re-authenticate.");
-    }
-
-    if resp.status().as_u16() == 403 {
-        bail!("Admin access required to create invites.");
-    }
-
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        bail!("Failed to create invite: {body}");
-    }
-
-    let invite: InviteResponse = resp.json().await?;
-    eprintln!("  Invite code: {}", invite.code);
-    Ok(())
+    bail!("Invite codes are no longer supported. Users can sign up directly at auth.lilbillbiscuit.com");
 }

@@ -72,25 +72,23 @@ async fn main() -> Result<()> {
             .to_string()
     };
 
+    let auth_url = config.auth_url.trim_end_matches('/').to_string();
+
     let client = reqwest::Client::new();
     let token = config.auth_token.as_deref();
 
     match cli.command {
-        Commands::Login { server } => {
-            let server = resolve_server(server);
-            auth::login(&client, &server).await
+        Commands::Login { server: _ } => {
+            auth::login(&client, &auth_url).await
         }
-        Commands::Logout { server } => {
-            let server = resolve_server(server);
-            auth::logout(&server).await
+        Commands::Logout { server: _ } => {
+            auth::logout(&auth_url).await
         }
-        Commands::Whoami { server } => {
-            let server = resolve_server(server);
-            auth::whoami(&client, &server, token).await
+        Commands::Whoami { server: _ } => {
+            auth::whoami(&client, &auth_url, token).await
         }
-        Commands::Invite { server } => {
-            let server = resolve_server(server);
-            auth::invite(&client, &server, token).await
+        Commands::Invite { server: _ } => {
+            auth::invite(&client, &auth_url, token).await
         }
         Commands::Upload {
             file,
