@@ -2,7 +2,7 @@ import { Env } from "./types";
 import { handleUpload } from "./routes/upload";
 import { handleMpuCreate, handleMpuUploadPart, handleMpuComplete, handleMpuAbort } from "./routes/multipart";
 import { handleDownload } from "./routes/download";
-import { handleLanding } from "./routes/landing";
+import { handleLanding, handleFolderFilePreview } from "./routes/landing";
 import { handleFolderCreate, handleFolderUpload, handleFolderComplete, handleFolderMpuCreate, handleFolderMpuUploadPart, handleFolderMpuComplete } from "./routes/folder";
 import { handleFolderServe } from "./routes/folder-serve";
 import { requireAuth } from "./auth";
@@ -43,10 +43,10 @@ export default {
             headers: { location: loginUrl },
           });
         }
-        return new Response(uploadPageHtml(auth.email), {
+        return new Response(uploadPageHtml(auth.email, `/auth/logout?next=${encodeURIComponent(url.origin + "/")}`), {
           headers: {
             "content-type": "text/html;charset=UTF-8",
-            "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+            "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             "x-content-type-options": "nosniff",
             "x-frame-options": "DENY",
             "referrer-policy": "same-origin",
@@ -117,16 +117,22 @@ export default {
         return handleFolderMpuComplete(request, env, url, auth.id);
       }
 
+      // Folder file preview: /p/{id}/{path...} (public)
+      const folderPreviewMatch = path.match(/^\/p\/([A-Za-z0-9]{16})\/(.*)$/);
+      if (method === "GET" && folderPreviewMatch) {
+        return handleFolderFilePreview(folderPreviewMatch[1], folderPreviewMatch[2], env);
+      }
+
       // Download: /d/{id}/{filename} (public)
       const downloadMatch = path.match(/^\/d\/([A-Za-z0-9]{16})\/.+$/);
       if ((method === "GET" || method === "HEAD") && downloadMatch) {
-        return handleDownload(downloadMatch[1], env);
+        return handleDownload(request, downloadMatch[1], env);
       }
 
       // Folder serve: /f/{id}/{path...} (public)
       const folderServeMatch = path.match(/^\/f\/([A-Za-z0-9]{16})\/(.*)$/);
       if (method === "GET" && folderServeMatch) {
-        return handleFolderServe(folderServeMatch[1], folderServeMatch[2], env);
+        return handleFolderServe(request, folderServeMatch[1], folderServeMatch[2], env);
       }
 
       // Landing page: /f/{id} (public)

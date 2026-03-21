@@ -178,7 +178,7 @@ export async function handleFolderComplete(
 
   return Response.json({
     id,
-    url: `/f/${id}/`,
+    url: `${url.origin}/f/${id}/`,
     fileCount: manifest.fileCount,
     totalSize: manifest.totalSize,
     expiresAt: manifest.expiresAt,
