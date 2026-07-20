@@ -55,7 +55,8 @@ pub async fn login(client: &Client, auth_server: &str) -> Result<()> {
     eprintln!();
     eprintln!("  Waiting for authorization...");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(MAX_POLL_DURATION_SECS);
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(MAX_POLL_DURATION_SECS);
 
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(interval)).await;

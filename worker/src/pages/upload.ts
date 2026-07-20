@@ -469,7 +469,10 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
   // --- Constants ---
   const SIMPLE_LIMIT = 95 * 1024 * 1024;
   const PART_SIZE = 10 * 1024 * 1024;
-  const CONCURRENT = 4;
+  const INITIAL_CONCURRENT = 8;
+  const MAX_CONCURRENT = 16;
+  const CONCURRENCY_RAMP_EVERY_PARTS = 2;
+  const CONCURRENCY_RAMP_INTERVAL_MS = 750;
 
   // --- State ---
   let mode = 'files';
@@ -885,6 +888,73 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
     });
   }
 
+  function uploadMultipartParts(totalParts, uploadPart, onPartComplete) {
+    return new Promise((resolve, reject) => {
+      const parts = [];
+      const maxConcurrency = Math.min(MAX_CONCURRENT, totalParts);
+      let targetConcurrency = Math.min(INITIAL_CONCURRENT, maxConcurrency);
+      let nextPart = 1;
+      let active = 0;
+      let completed = 0;
+      let rejected = false;
+      const rampTimer = setInterval(() => {
+        if (rejected || completed >= totalParts) {
+          clearInterval(rampTimer);
+          return;
+        }
+        if (targetConcurrency < maxConcurrency && active >= targetConcurrency && nextPart <= totalParts) {
+          targetConcurrency += 1;
+          pump();
+        }
+      }, CONCURRENCY_RAMP_INTERVAL_MS);
+
+      function maybeRamp() {
+        if (
+          targetConcurrency < maxConcurrency &&
+          completed % CONCURRENCY_RAMP_EVERY_PARTS === 0 &&
+          nextPart <= totalParts
+        ) {
+          targetConcurrency += 1;
+        }
+      }
+
+      function pump() {
+        if (rejected) return;
+
+        while (active < targetConcurrency && nextPart <= totalParts) {
+          const partNum = nextPart++;
+          active += 1;
+
+          uploadPart(partNum)
+            .then((part) => {
+              active -= 1;
+              completed += 1;
+              parts.push(part);
+              maybeRamp();
+              if (onPartComplete) onPartComplete(completed, targetConcurrency);
+
+              if (completed >= totalParts) {
+                clearInterval(rampTimer);
+                parts.sort((a, b) => a.partNumber - b.partNumber);
+                resolve(parts);
+                return;
+              }
+
+              pump();
+            })
+            .catch((err) => {
+              active -= 1;
+              rejected = true;
+              clearInterval(rampTimer);
+              reject(err);
+            });
+        }
+      }
+
+      pump();
+    });
+  }
+
   // --- Upload: individual files ---
   async function uploadFiles(expireHours) {
     const results = [];
@@ -938,14 +1008,11 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
     }
     const { id, key, uploadId } = await createRes.json();
 
-    // Upload parts with concurrency
+    // Upload parts with adaptive concurrency
     const totalParts = Math.ceil(file.size / PART_SIZE);
-    const parts = [];
-    let nextPart = 1;
-
-    async function uploadNextPart() {
-      while (nextPart <= totalParts) {
-        const partNum = nextPart++;
+    const parts = await uploadMultipartParts(
+      totalParts,
+      async (partNum) => {
         const start = (partNum - 1) * PART_SIZE;
         const end = Math.min(start + PART_SIZE, file.size);
         const blob = file.slice(start, end);
@@ -955,19 +1022,14 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
           '/mpu/upload?key=' + encodeURIComponent(key) + '&uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + partNum,
           blob
         );
-        parts.push({ partNumber: partData.partNumber, etag: partData.etag });
-        setStatus('Uploading ' + filename + ' (' + parts.length + '/' + totalParts + ' parts complete)');
+        return { partNumber: partData.partNumber, etag: partData.etag };
+      },
+      (completed, lanes) => {
+        setStatus('Uploading ' + filename + ' (' + completed + '/' + totalParts + ' parts complete, ' + lanes + ' lanes)');
       }
-    }
-
-    const workers = [];
-    for (let i = 0; i < Math.min(CONCURRENT, totalParts); i++) {
-      workers.push(uploadNextPart());
-    }
-    await Promise.all(workers);
+    );
 
     // Complete
-    parts.sort((a, b) => a.partNumber - b.partNumber);
     const completeRes = await fetch('/mpu/complete', {
       method: 'POST',
       credentials: 'same-origin',
@@ -1050,14 +1112,11 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
     if (!createRes.ok) throw new Error('Failed to create folder multipart upload');
     const { key, uploadId } = await createRes.json();
 
-    // Upload parts
+    // Upload parts with adaptive concurrency
     const totalParts = Math.ceil(file.size / PART_SIZE);
-    const parts = [];
-    let nextPart = 1;
-
-    async function uploadNextPart() {
-      while (nextPart <= totalParts) {
-        const partNum = nextPart++;
+    const parts = await uploadMultipartParts(
+      totalParts,
+      async (partNum) => {
         const start = (partNum - 1) * PART_SIZE;
         const end = Math.min(start + PART_SIZE, file.size);
         const blob = file.slice(start, end);
@@ -1067,19 +1126,14 @@ export function uploadPageHtml(email: string, logoutUrl: string): string {
           '/folder/mpu/upload?folderId=' + encodeURIComponent(folderId) + '&key=' + encodeURIComponent(key) + '&uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + partNum,
           blob
         );
-        parts.push({ partNumber: data.partNumber, etag: data.etag });
-        setStatus('Uploading ' + path + ' (' + parts.length + '/' + totalParts + ' parts complete)');
+        return { partNumber: data.partNumber, etag: data.etag };
+      },
+      (completed, lanes) => {
+        setStatus('Uploading ' + path + ' (' + completed + '/' + totalParts + ' parts complete, ' + lanes + ' lanes)');
       }
-    }
-
-    const workers = [];
-    for (let i = 0; i < Math.min(CONCURRENT, totalParts); i++) {
-      workers.push(uploadNextPart());
-    }
-    await Promise.all(workers);
+    );
 
     // Complete
-    parts.sort((a, b) => a.partNumber - b.partNumber);
     const completeRes = await fetch('/folder/mpu/complete', {
       method: 'POST',
       credentials: 'same-origin',

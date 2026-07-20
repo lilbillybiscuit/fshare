@@ -5,6 +5,7 @@ use indicatif::ProgressBar;
 use reqwest::Client;
 use reqwest::RequestBuilder;
 use serde_json::json;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
@@ -22,7 +23,11 @@ const PART_SIZE: usize = 10 * 1024 * 1024; // 10MB
 const STREAM_CHUNK_SIZE: usize = 64 * 1024; // 64KB chunks for progress updates
 const MAX_RETRIES: u32 = 3;
 const RETRY_BASE_DELAY_MS: u64 = 1000;
-const CONCURRENT_PARTS: usize = 4;
+const INITIAL_CONCURRENT_PARTS: usize = 8;
+const MAX_CONCURRENT_PARTS: usize = 24;
+const READ_AHEAD_PARTS: usize = 8;
+const CONCURRENCY_RAMP_EVERY_PARTS: usize = 2;
+const CONCURRENCY_RAMP_INTERVAL_MS: u64 = 750;
 
 /// A stream that yields chunks from a byte buffer while updating a progress bar.
 struct ProgressStream {
@@ -62,6 +67,57 @@ fn with_auth(builder: RequestBuilder, token: Option<&str>) -> RequestBuilder {
         Some(t) => builder.header("authorization", format!("Bearer {t}")),
         None => builder,
     }
+}
+
+fn max_concurrent_parts() -> usize {
+    std::env::var("FSHARE_MAX_CONCURRENT_PARTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(MAX_CONCURRENT_PARTS)
+        .min(64)
+}
+
+async fn read_next_part(file: &mut tokio::fs::File) -> Result<Option<Vec<u8>>> {
+    let mut part_data = vec![0u8; PART_SIZE];
+    let mut bytes_read = 0;
+
+    while bytes_read < PART_SIZE {
+        let n = file.read(&mut part_data[bytes_read..]).await?;
+        if n == 0 {
+            break;
+        }
+        bytes_read += n;
+    }
+
+    if bytes_read == 0 {
+        Ok(None)
+    } else {
+        part_data.truncate(bytes_read);
+        Ok(Some(part_data))
+    }
+}
+
+fn spawn_part_upload(
+    tasks: &mut tokio::task::JoinSet<Result<(u16, String)>>,
+    client: Client,
+    part_url: String,
+    part_number: u16,
+    part_data: Vec<u8>,
+    pb: ProgressBar,
+    token: Option<String>,
+) {
+    tasks.spawn(async move {
+        upload_part_with_retry(
+            &client,
+            &part_url,
+            part_number,
+            part_data,
+            &pb,
+            token.as_deref(),
+        )
+        .await
+    });
 }
 
 pub async fn upload_file(
@@ -170,7 +226,9 @@ async fn upload_part_with_retry(
     for attempt in 0..=MAX_RETRIES {
         if attempt > 0 {
             let delay = RETRY_BASE_DELAY_MS * 2u64.pow(attempt - 1);
-            pb.set_message(format!("Retrying part {part_number} ({attempt}/{MAX_RETRIES})..."));
+            pb.set_message(format!(
+                "Retrying part {part_number} ({attempt}/{MAX_RETRIES})..."
+            ));
             tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         }
 
@@ -229,67 +287,87 @@ async fn multipart_upload(
     let pb = create_progress_bar(file_size);
     pb.set_message("Uploading...");
 
-    // 2. Upload parts concurrently
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(CONCURRENT_PARTS));
+    // 2. Upload parts concurrently with an aggressive adaptive pipeline.
     let mut tasks = tokio::task::JoinSet::new();
+    let total_parts = file_size.div_ceil(PART_SIZE as u64) as usize;
+    let max_concurrency = max_concurrent_parts().min(total_parts.max(1));
+    let mut target_concurrency = INITIAL_CONCURRENT_PARTS
+        .min(max_concurrency)
+        .min(total_parts.max(1));
+    let read_ahead_target = max_concurrency.saturating_add(READ_AHEAD_PARTS);
+    let mut queued_parts: VecDeque<(u16, Vec<u8>, String)> = VecDeque::new();
 
     let mut file = tokio::fs::File::open(file_path).await?;
     let mut part_number: u16 = 1;
-    let mut buf = vec![0u8; PART_SIZE];
+    let mut completed_parts = 0usize;
+    let mut parts: Vec<serde_json::Value> = Vec::new();
 
     loop {
-        let mut bytes_read = 0;
-        loop {
-            let n = file.read(&mut buf[bytes_read..]).await?;
-            if n == 0 {
+        while (part_number as usize) <= total_parts && queued_parts.len() < read_ahead_target {
+            let Some(part_data) = read_next_part(&mut file).await? else {
                 break;
-            }
-            bytes_read += n;
-            if bytes_read >= PART_SIZE {
-                break;
-            }
+            };
+            let part_url = format!(
+                "{server}/mpu/upload?key={}&uploadId={}&partNumber={part_number}",
+                urlencoding::encode(&mpu.key),
+                urlencoding::encode(&mpu.upload_id),
+            );
+            queued_parts.push_back((part_number, part_data, part_url));
+            part_number += 1;
         }
 
-        if bytes_read == 0 {
+        while tasks.len() < target_concurrency {
+            let Some((part_number, part_data, part_url)) = queued_parts.pop_front() else {
+                break;
+            };
+            spawn_part_upload(
+                &mut tasks,
+                client.clone(),
+                part_url,
+                part_number,
+                part_data,
+                pb.clone(),
+                token.map(|t| t.to_string()),
+            );
+        }
+
+        if completed_parts >= total_parts {
             break;
         }
 
-        let part_data = buf[..bytes_read].to_vec();
-        let part_url = format!(
-            "{server}/mpu/upload?key={}&uploadId={}&partNumber={part_number}",
-            urlencoding::encode(&mpu.key),
-            urlencoding::encode(&mpu.upload_id),
-        );
+        let has_pending_parts = !queued_parts.is_empty() || (part_number as usize) <= total_parts;
+        let result = if target_concurrency < max_concurrency
+            && has_pending_parts
+            && tasks.len() >= target_concurrency
+        {
+            tokio::select! {
+                result = tasks.join_next() => result,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(CONCURRENCY_RAMP_INTERVAL_MS)) => {
+                    target_concurrency += 1;
+                    continue;
+                }
+            }
+        } else {
+            tasks.join_next().await
+        };
 
-        // Wait for a concurrency slot before reading the next part
-        let permit = sem.clone().acquire_owned().await.unwrap();
-        let client = client.clone();
-        let pb = pb.clone();
-        let token = token.map(|t| t.to_string());
-
-        tasks.spawn(async move {
-            let result = upload_part_with_retry(
-                &client,
-                &part_url,
-                part_number,
-                part_data,
-                &pb,
-                token.as_deref(),
-            )
-            .await;
-            drop(permit);
-            result
-        });
-
-        part_number += 1;
-    }
-
-    // Collect results
-    let mut parts: Vec<serde_json::Value> = Vec::new();
-    while let Some(result) = tasks.join_next().await {
+        let Some(result) = result else {
+            break;
+        };
         match result {
             Ok(Ok((pn, etag))) => {
+                completed_parts += 1;
                 parts.push(json!({ "partNumber": pn, "etag": etag }));
+                pb.set_message(format!(
+                    "Uploading... {completed_parts}/{total_parts} parts, {target_concurrency} lanes"
+                ));
+
+                if target_concurrency < max_concurrency
+                    && completed_parts % CONCURRENCY_RAMP_EVERY_PARTS == 0
+                    && (!queued_parts.is_empty() || (part_number as usize) <= total_parts)
+                {
+                    target_concurrency += 1;
+                }
             }
             Ok(Err(e)) => {
                 pb.abandon();
@@ -366,67 +444,85 @@ async fn folder_multipart_upload_file(
 
     let mpu: crate::api::FolderMpuCreateResponse = create_resp.json().await?;
 
-    // 2. Upload parts concurrently
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(CONCURRENT_PARTS));
+    // 2. Upload parts concurrently with the same adaptive pipeline as file uploads.
     let mut tasks = tokio::task::JoinSet::new();
+    let total_parts = file_size.div_ceil(PART_SIZE as u64) as usize;
+    let max_concurrency = max_concurrent_parts().min(total_parts.max(1));
+    let mut target_concurrency = INITIAL_CONCURRENT_PARTS
+        .min(max_concurrency)
+        .min(total_parts.max(1));
+    let read_ahead_target = max_concurrency.saturating_add(READ_AHEAD_PARTS);
+    let mut queued_parts: VecDeque<(u16, Vec<u8>, String)> = VecDeque::new();
 
     let mut file = tokio::fs::File::open(full_path).await?;
     let mut part_number: u16 = 1;
-    let mut buf = vec![0u8; PART_SIZE];
+    let mut completed_parts = 0usize;
+    let mut parts: Vec<serde_json::Value> = Vec::new();
 
     loop {
-        let mut bytes_read = 0;
-        loop {
-            let n = file.read(&mut buf[bytes_read..]).await?;
-            if n == 0 {
+        while (part_number as usize) <= total_parts && queued_parts.len() < read_ahead_target {
+            let Some(part_data) = read_next_part(&mut file).await? else {
                 break;
-            }
-            bytes_read += n;
-            if bytes_read >= PART_SIZE {
-                break;
-            }
+            };
+            let part_url = format!(
+                "{server}/folder/mpu/upload?folderId={}&key={}&uploadId={}&partNumber={part_number}",
+                urlencoding::encode(folder_id),
+                urlencoding::encode(&mpu.key),
+                urlencoding::encode(&mpu.upload_id),
+            );
+            queued_parts.push_back((part_number, part_data, part_url));
+            part_number += 1;
         }
 
-        if bytes_read == 0 {
+        while tasks.len() < target_concurrency {
+            let Some((part_number, part_data, part_url)) = queued_parts.pop_front() else {
+                break;
+            };
+            spawn_part_upload(
+                &mut tasks,
+                client.clone(),
+                part_url,
+                part_number,
+                part_data,
+                pb.clone(),
+                token.map(|t| t.to_string()),
+            );
+        }
+
+        if completed_parts >= total_parts {
             break;
         }
 
-        let part_data = buf[..bytes_read].to_vec();
-        let part_url = format!(
-            "{server}/folder/mpu/upload?folderId={}&key={}&uploadId={}&partNumber={part_number}",
-            urlencoding::encode(folder_id),
-            urlencoding::encode(&mpu.key),
-            urlencoding::encode(&mpu.upload_id),
-        );
+        let has_pending_parts = !queued_parts.is_empty() || (part_number as usize) <= total_parts;
+        let result = if target_concurrency < max_concurrency
+            && has_pending_parts
+            && tasks.len() >= target_concurrency
+        {
+            tokio::select! {
+                result = tasks.join_next() => result,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(CONCURRENCY_RAMP_INTERVAL_MS)) => {
+                    target_concurrency += 1;
+                    continue;
+                }
+            }
+        } else {
+            tasks.join_next().await
+        };
 
-        let permit = sem.clone().acquire_owned().await.unwrap();
-        let client = client.clone();
-        let pb = pb.clone();
-        let token = token.map(|t| t.to_string());
-
-        tasks.spawn(async move {
-            let result = upload_part_with_retry(
-                &client,
-                &part_url,
-                part_number,
-                part_data,
-                &pb,
-                token.as_deref(),
-            )
-            .await;
-            drop(permit);
-            result
-        });
-
-        part_number += 1;
-    }
-
-    // Collect results
-    let mut parts: Vec<serde_json::Value> = Vec::new();
-    while let Some(result) = tasks.join_next().await {
+        let Some(result) = result else {
+            break;
+        };
         match result {
             Ok(Ok((pn, etag))) => {
+                completed_parts += 1;
                 parts.push(json!({ "partNumber": pn, "etag": etag }));
+
+                if target_concurrency < max_concurrency
+                    && completed_parts % CONCURRENCY_RAMP_EVERY_PARTS == 0
+                    && (!queued_parts.is_empty() || (part_number as usize) <= total_parts)
+                {
+                    target_concurrency += 1;
+                }
             }
             Ok(Err(e)) => {
                 return Err(e);
@@ -551,14 +647,7 @@ pub async fn upload_folder(
         if file_size >= MULTIPART_THRESHOLD {
             // Large file — use folder multipart upload
             folder_multipart_upload_file(
-                client,
-                server,
-                &folder.id,
-                relative,
-                full_path,
-                file_size,
-                &pb,
-                token,
+                client, server, &folder.id, relative, full_path, file_size, &pb, token,
             )
             .await?;
         } else {

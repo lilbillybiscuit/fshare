@@ -4,7 +4,9 @@ export function landingPageHtml(
   filename: string,
   size: string,
   uploadedAt: string,
+  contentType: string,
   downloadUrl: string,
+  previewUrl: string,
 ): string {
   const sizeNum = parseInt(size, 10);
   const formattedSize = formatBytes(sizeNum);
@@ -12,6 +14,8 @@ export function landingPageHtml(
     dateStyle: "medium",
     timeStyle: "short",
   });
+  const previewKind = getPreviewKind(contentType, filename);
+  const previewMarkup = previewKind ? renderPreviewMarkupForKind(previewKind, previewUrl) : "";
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -41,7 +45,7 @@ export function landingPageHtml(
       display: flex;
       align-items: center;
       justify-content: center;
-      overflow: hidden;
+      padding: 2rem 1rem;
     }
     .bg-glow {
       position: fixed; inset: 0;
@@ -54,22 +58,28 @@ export function landingPageHtml(
       background: rgb(var(--accent));
       top: -150px; right: -100px;
     }
+    .shell {
+      position: relative;
+      z-index: 1;
+      width: min(100%, 480px);
+      transition: width 0.5s cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .shell.is-preview-open {
+      width: min(100%, 980px);
+    }
     .card {
-      position: relative; z-index: 1;
       background: rgb(var(--glass) / 0.03);
       border: 1px solid rgb(var(--glass) / 0.08);
       border-radius: 24px;
-      padding: 2.5rem 3rem;
-      max-width: 480px;
-      width: 90%;
+      padding: 2rem 2.25rem;
       backdrop-filter: blur(20px);
       animation: scale-in 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
     .logo {
       font-family: 'Playfair Display', Georgia, serif;
-      font-size: 1.1rem;
+      font-size: 1.05rem;
       color: rgb(var(--stone-500));
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
     .logo span { color: rgb(var(--accent)); }
     .file-icon {
@@ -78,73 +88,202 @@ export function landingPageHtml(
       border: 1px solid rgb(var(--accent) / 0.2);
       border-radius: 14px;
       display: flex; align-items: center; justify-content: center;
-      margin-bottom: 1.25rem;
+      margin-bottom: 1rem;
     }
     .file-icon svg { color: rgb(var(--accent)); }
     .filename {
-      font-size: 1.4rem;
+      font-size: 1.35rem;
       font-weight: 600;
-      word-break: break-all;
-      margin-bottom: 1rem;
+      word-break: break-word;
+      margin-bottom: 0.9rem;
       line-height: 1.4;
     }
     .meta {
       color: rgb(var(--stone-400));
       font-size: 0.9rem;
-      margin-bottom: 2rem;
+      margin-bottom: 1.5rem;
       display: flex;
-      gap: 1.5rem;
+      gap: 1.2rem;
+      flex-wrap: wrap;
     }
     .meta span {
       display: flex; align-items: center; gap: 0.4rem;
     }
-    .download-btn {
+    .actions {
+      display: flex;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .action {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       gap: 0.5rem;
-      background: rgb(var(--accent));
-      color: rgb(var(--bg));
-      text-decoration: none;
-      padding: 0.85rem 2.5rem;
+      min-width: 9rem;
       border-radius: 12px;
+      padding: 0.85rem 1.15rem;
+      text-decoration: none;
       font-size: 1rem;
       font-weight: 600;
-      transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      transition: all 0.2s ease;
+      border: 1px solid transparent;
+      cursor: pointer;
+      font-family: inherit;
     }
-    .download-btn:hover {
+    .action-primary {
+      background: rgb(var(--accent));
+      color: rgb(var(--bg));
+    }
+    .action-primary:hover {
       background: rgb(var(--accent-hover));
-      transform: translateY(-2px);
-      box-shadow: 0 8px 32px rgb(var(--accent) / 0.25);
+      transform: translateY(-1px);
+    }
+    .action-secondary {
+      background: rgb(var(--glass) / 0.04);
+      color: rgb(var(--fg));
+      border-color: rgb(var(--glass) / 0.12);
+    }
+    .action-secondary:hover:not(:disabled) {
+      color: rgb(var(--accent));
+      border-color: rgb(var(--accent));
+    }
+    .action-secondary:disabled {
+      opacity: 0.72;
+      cursor: progress;
+    }
+    .preview-shell {
+      max-height: 0;
+      opacity: 0;
+      overflow: hidden;
+      margin-top: 0;
+      transition: max-height 0.5s cubic-bezier(0.23, 1, 0.32, 1), opacity 0.5s cubic-bezier(0.23, 1, 0.32, 1), margin-top 0.5s cubic-bezier(0.23, 1, 0.32, 1);
+    }
+    .preview-shell.is-open {
+      opacity: 1;
+      margin-top: 1.4rem;
+    }
+    .preview-shell.is-open.preview-kind-frame,
+    .preview-shell.is-open.preview-kind-text,
+    .preview-shell.is-open.preview-kind-pdf {
+      max-height: 76vh;
+    }
+    .preview-shell.is-open.preview-kind-image,
+    .preview-shell.is-open.preview-kind-svg {
+      max-height: 82vh;
+    }
+    .preview-shell.is-open.preview-kind-video {
+      max-height: 78vh;
+    }
+    .preview-shell.is-open.preview-kind-audio {
+      max-height: 11rem;
+    }
+    .preview {
+      min-height: 0;
+      border: 1px solid rgb(var(--glass) / 0.08);
+      border-radius: 18px;
+      background: rgb(7 6 6);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview img,
+    .preview video,
+    .preview audio,
+    .preview iframe,
+    .preview object {
+      width: 100%;
+      max-width: 100%;
+      border: 0;
+      display: block;
+    }
+    .preview img {
+      width: auto;
+      max-height: 78vh;
+      object-fit: contain;
+      margin: 0 auto;
+    }
+    .preview video,
+    .preview iframe,
+    .preview object {
+      min-height: 70vh;
+    }
+    .preview audio {
+      max-width: 720px;
+      padding: 1.2rem 1rem;
+    }
+    .preview-empty {
+      padding: 2rem;
+      text-align: center;
+      color: rgb(var(--stone-400));
+      line-height: 1.6;
+      max-width: 42rem;
     }
     @keyframes scale-in {
       from { opacity: 0; transform: scale(0.95); }
       to { opacity: 1; transform: scale(1); }
     }
+    @media (max-width: 720px) {
+      body { padding: 1rem 0.75rem; align-items: flex-start; }
+      .card { padding: 1.25rem; }
+      .action { width: 100%; }
+      .preview video,
+      .preview iframe,
+      .preview object { min-height: 55vh; }
+    }
   </style>
 </head>
 <body>
   <div class="bg-glow"><div class="glow-orb"></div></div>
-  <div class="card">
-    <div class="logo"><span>f</span>share</div>
-    <div class="file-icon">
-      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+  <div class="shell">
+    <div class="card">
+      <div class="logo"><span>f</span>share</div>
+      <div class="file-icon">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      </div>
+      <div class="filename">${escapeHtml(filename)}</div>
+      <div class="meta">
+        <span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          ${formattedSize}
+        </span>
+        <span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+          ${uploadDate}
+        </span>
+      </div>
+      <div class="actions">
+        <a href="${escapeHtml(downloadUrl)}" class="action action-primary">Download</a>
+        ${previewKind ? `<button type="button" id="previewBtn" class="action action-secondary">Preview</button>` : ""}
+      </div>
+      ${previewKind ? `<div id="previewShell" class="preview-shell preview-kind-${previewKind}"><div id="previewFrame" class="preview"></div></div>` : ""}
     </div>
-    <div class="filename">${escapeHtml(filename)}</div>
-    <div class="meta">
-      <span>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        ${formattedSize}
-      </span>
-      <span>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-        ${uploadDate}
-      </span>
-    </div>
-    <a href="${escapeHtml(downloadUrl)}" class="download-btn">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-      Download
-    </a>
   </div>
+  ${previewKind ? `<script>
+    (() => {
+      const shell = document.querySelector('.shell');
+      const previewBtn = document.getElementById('previewBtn');
+      const previewShell = document.getElementById('previewShell');
+      const previewFrame = document.getElementById('previewFrame');
+      const previewMarkup = ${JSON.stringify(previewMarkup)};
+      let previewStarted = false;
+
+      previewBtn.addEventListener('click', () => {
+        if (previewStarted) return;
+        previewStarted = true;
+        previewBtn.disabled = true;
+        previewBtn.textContent = 'Loading preview...';
+        previewFrame.innerHTML = previewMarkup;
+        requestAnimationFrame(() => {
+          shell.classList.add('is-preview-open');
+          previewShell.classList.add('is-open');
+        });
+        window.setTimeout(() => {
+          previewBtn.textContent = 'Preview loaded';
+        }, 500);
+      });
+    })();
+  </script>` : ""}
 </body>
 </html>`;
 }
@@ -571,8 +710,9 @@ export function folderFilePreviewPageHtml(
   downloadUrl: string,
   backUrl: string,
 ): string {
-  const previewable = isPreviewableFile(contentType, path);
-  const previewMarkup = renderPreviewMarkup(contentType, previewUrl, previewable);
+  const previewKind = getPreviewKind(contentType, path);
+  const previewable = previewKind !== null;
+  const previewMarkup = previewKind ? renderPreviewMarkupForKind(previewKind, previewUrl) : renderUnavailablePreviewMarkup();
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -599,6 +739,9 @@ export function folderFilePreviewPageHtml(
       background: rgb(var(--bg));
       color: rgb(var(--fg));
       min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       padding: 2rem 1rem;
     }
     .shell {
@@ -745,40 +888,56 @@ export function folderFilePreviewPageHtml(
 </html>`;
 }
 
-function isPreviewableFile(contentType: string, path: string): boolean {
+function getPreviewKind(contentType: string, path: string): "image" | "video" | "audio" | "pdf" | "svg" | "text" | null {
   const type = (contentType || '').toLowerCase();
-  if (type.startsWith('image/')) return true;
-  if (type.startsWith('video/')) return true;
-  if (type.startsWith('audio/')) return true;
-  if (type === 'application/pdf') return true;
-  if (type.startsWith('text/')) return true;
-  if (type === 'application/json' || type === 'application/xml' || type === 'image/svg+xml') return true;
+  if (type.startsWith('image/') && type !== 'image/svg+xml') return 'image';
+  if (type.startsWith('video/')) return 'video';
+  if (type.startsWith('audio/')) return 'audio';
+  if (type === 'application/pdf') return 'pdf';
+  if (type === 'image/svg+xml') return 'svg';
+  if (type.startsWith('text/')) return 'text';
+  if (type === 'application/json' || type === 'application/xml') return 'text';
   const ext = path.includes('.') ? path.slice(path.lastIndexOf('.')).toLowerCase() : '';
-  return ['.md', '.txt', '.json', '.xml', '.svg', '.pdf'].includes(ext);
+  if (['.md', '.txt', '.json', '.xml', '.svg', '.html', '.htm', '.css', '.js', '.mjs', '.ts', '.tsx', '.jsx', '.py', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.sh', '.toml', '.yaml', '.yml', '.csv', '.log'].includes(ext)) {
+    return ext === '.svg' ? 'svg' : 'text';
+  }
+  return null;
+}
+
+function isPreviewableFile(contentType: string, path: string): boolean {
+  return getPreviewKind(contentType, path) !== null;
+}
+
+function renderUnavailablePreviewMarkup(): string {
+  return `<div class="preview-empty">Preview isn’t available for this file type yet. Use Download to save the file locally.</div>`;
+}
+
+function renderPreviewMarkupForKind(previewKind: "image" | "video" | "audio" | "pdf" | "svg" | "text", previewUrl: string): string {
+  if (previewKind === 'image') {
+    return `<img src="${escapeHtml(previewUrl)}" alt="Preview">`;
+  }
+  if (previewKind === 'video') {
+    return `<video controls preload="metadata" src="${escapeHtml(previewUrl)}"></video>`;
+  }
+  if (previewKind === 'audio') {
+    return `<audio controls preload="metadata" src="${escapeHtml(previewUrl)}"></audio>`;
+  }
+  if (previewKind === 'pdf') {
+    return `<iframe src="${escapeHtml(previewUrl)}" title="PDF preview"></iframe>`;
+  }
+  if (previewKind === 'svg') {
+    return `<img src="${escapeHtml(previewUrl)}" alt="SVG preview">`;
+  }
+  return `<iframe sandbox src="${escapeHtml(previewUrl)}" title="File preview"></iframe>`;
 }
 
 function renderPreviewMarkup(contentType: string, previewUrl: string, previewable: boolean): string {
   if (!previewable) {
-    return `<div class="preview-empty">Preview isn’t available for this file type yet. Use Download to save the file locally.</div>`;
+    return renderUnavailablePreviewMarkup();
   }
 
-  const type = (contentType || '').toLowerCase();
-  if (type.startsWith('image/') && type !== 'image/svg+xml') {
-    return `<img src="${escapeHtml(previewUrl)}" alt="Preview">`;
-  }
-  if (type.startsWith('video/')) {
-    return `<video controls preload="metadata" src="${escapeHtml(previewUrl)}"></video>`;
-  }
-  if (type.startsWith('audio/')) {
-    return `<audio controls preload="metadata" src="${escapeHtml(previewUrl)}"></audio>`;
-  }
-  if (type === 'application/pdf') {
-    return `<iframe src="${escapeHtml(previewUrl)}" title="PDF preview"></iframe>`;
-  }
-  if (type === 'image/svg+xml') {
-    return `<img src="${escapeHtml(previewUrl)}" alt="SVG preview">`;
-  }
-  return `<iframe sandbox src="${escapeHtml(previewUrl)}" title="File preview"></iframe>`;
+  const previewKind = getPreviewKind(contentType, previewUrl);
+  return previewKind ? renderPreviewMarkupForKind(previewKind, previewUrl) : renderUnavailablePreviewMarkup();
 }
 
 function fileIcon(ext: string): string {

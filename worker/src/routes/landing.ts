@@ -1,12 +1,12 @@
 import { Env, FileMetadata, FolderManifest } from "../types";
-import { folderLandingPageHtml, folderFilePreviewPageHtml } from "../html";
+import { landingPageHtml, folderLandingPageHtml, folderFilePreviewPageHtml } from "../html";
 
 const LANDING_HEADERS: Record<string, string> = {
   "content-type": "text/html;charset=UTF-8",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "referrer-policy": "no-referrer",
-  "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 
 const PREVIEW_PAGE_HEADERS: Record<string, string> = {
@@ -114,12 +114,14 @@ export async function handleLanding(
   }
 
   const encodedFilename = encodeURIComponent(meta.filename);
-  return previewPageResponse(
+  const html = landingPageHtml(
     meta.filename,
-    parseInt(meta.size || String(object.size), 10) || object.size,
+    meta.size || String(object.size),
+    meta.uploadedAt,
     meta.contentType || "application/octet-stream",
-    `/d/${id}/${encodedFilename}?inline=1`,
     `/d/${id}/${encodedFilename}?download=1`,
-    `/`,
+    `/d/${id}/${encodedFilename}?inline=1`,
   );
+
+  return new Response(html, { headers: LANDING_HEADERS });
 }

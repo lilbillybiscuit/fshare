@@ -78,18 +78,10 @@ async fn main() -> Result<()> {
     let token = config.auth_token.as_deref();
 
     match cli.command {
-        Commands::Login { server: _ } => {
-            auth::login(&client, &auth_url).await
-        }
-        Commands::Logout { server: _ } => {
-            auth::logout(&auth_url).await
-        }
-        Commands::Whoami { server: _ } => {
-            auth::whoami(&client, &auth_url, token).await
-        }
-        Commands::Invite { server: _ } => {
-            auth::invite(&client, &auth_url, token).await
-        }
+        Commands::Login { server: _ } => auth::login(&client, &auth_url).await,
+        Commands::Logout { server: _ } => auth::logout(&auth_url).await,
+        Commands::Whoami { server: _ } => auth::whoami(&client, &auth_url, token).await,
+        Commands::Invite { server: _ } => auth::invite(&client, &auth_url, token).await,
         Commands::Upload {
             file,
             expire,
@@ -101,8 +93,7 @@ async fn main() -> Result<()> {
 
             if file.is_dir() {
                 if zip {
-                    let result =
-                        upload::zip_folder(&client, &server, &file, expire, token).await?;
+                    let result = upload::zip_folder(&client, &server, &file, expire, token).await?;
                     println!("\n  Share URL:    {}", result.url);
                     println!("  Direct URL:   {}", result.direct_url);
                     println!("  Expires at:   {}", result.expires_at);
